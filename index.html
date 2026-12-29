@@ -8,10 +8,12 @@ button{font:inherit;padding:10px 18px;border:0;border-radius:20px;background:#ff
 </style></head><body>
 <div id="ui"><h2>Lantern Facility</h2>
 <p>Push off the ground, walls and crates with your hands to move. Hold grip to carry scrap, then take it to the red grinder to sell it.</p>
-<button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
+<p><input id="room" maxlength="12" placeholder="room code" style="font:inherit;width:9em;padding:8px"> <button id="join">Play together</button></p><button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.6.9/umd/index.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const T=THREE,V=()=>new T.Vector3();
 const renderer=new T.WebGLRenderer({antialias:true});
@@ -86,11 +88,11 @@ function paw(){
 const me=mossling();scene.add(me.g);me.head.visible=false;
 const friend=mossling();friend.g.position.set(0,.55,-2.2);friend.g.rotation.y=Math.PI;
 
-let rigged=null;
+let rigged=null,template=null;
 /* Bend each arm so the hand bone reaches the target */
 function reach(arm,target){
   arm.joints.forEach((j,i)=>j.quaternion.copy(arm.rest[i]));
-  rigged.avatar.updateMatrixWorld(true);
+  arm.avatar.updateMatrixWorld(true);
   for(let n=0;n<8;n++)for(const j of arm.joints){
     const o=j.getWorldPosition(V()),a=arm.hand.getWorldPosition(V()).sub(o).normalize(),b=target.clone().sub(o).normalize();
     const turn=new T.Quaternion().setFromUnitVectors(a,b),par=j.parent.getWorldQuaternion(new T.Quaternion());
@@ -118,6 +120,10 @@ try{
   found.sort((a,b)=>a.getWorldPosition(V()).x-b.getWorldPosition(V()).x);
   if(found.length>=2)rigged={avatar,arms:[found[0],found[found.length-1]].map(hand=>({hand,joints:[hand.parent,hand.parent.parent],rest:[hand.parent.quaternion.clone(),hand.parent.parent.quaternion.clone()]}))};
   else{rigged={avatar,arms:[]};document.getElementById('msg').textContent='Model loaded, but its hand bones were not found.';}
+  // remember which bones are hands so other players' copies can use them
+  const list=o=>{const a=[];o.traverse(b=>a.push(b));return a;};
+  template={model:T.SkeletonUtils.clone(avatar),hands:rigged.arms.map(a=>list(avatar).indexOf(a.hand))};
+  rigged.arms.forEach(a=>a.avatar=avatar);
 }catch(e){console.error(e);document.getElementById('msg').textContent='Your model did not load: '+e.message;}
 
 const hands=[0,1].map(i=>({c:renderer.xr.getController(i),m:paw(),anchor:null}));
@@ -139,7 +145,7 @@ function say(t){const x=sign.getContext('2d');x.clearRect(0,0,512,128);x.fillSty
 
 let got=0,wait=10,over=0;const vel=V();
 /* Scrap and the grinder */
-let money=0;
+let money=0,peer=null;
 const metal=new T.MeshStandardMaterial({color:0xb5773f,metalness:.6,roughness:.45});
 const KINDS=[[new T.TorusGeometry(.13,.05,12,24),10],[new T.CylinderGeometry(.09,.09,.3,20),15],[new T.IcosahedronGeometry(.16,1),25]];
 const SPOTS=[[-15,2.4,0],[15,2.4,0],[-6,2.9,-13],[6,2.9,13],[0,.2,-16],[0,.2,16],[-17,.2,-17],[17,.2,17],[-11,1.3,2],[11,.3,4]];
@@ -157,7 +163,7 @@ hands.forEach(h=>{
   });
   h.c.addEventListener('squeezeend',()=>h.held=null);
 });
-function reset(){rig.position.set(0,0,0);vel.set(0,0,0);gloom.position.set(0,1,-17);got=0;wait=10;over=0;seeds.forEach(s=>s.visible=true);hands.forEach(h=>h.anchor=null);money=0;scraps.forEach(restock);say('Sell scrap: $0');}
+function reset(){rig.position.set(0,0,0);vel.set(0,0,0);gloom.position.set(0,1,-17);got=0;wait=10;over=0;seeds.forEach(s=>s.visible=true);hands.forEach(h=>h.anchor=null);if(!peer){money=0;scraps.forEach(restock);}say('Sell scrap: $'+money);}
 reset();
 
 /* Returns a corrected position if a sphere of radius r at p is inside something */
@@ -239,11 +245,12 @@ renderer.setAnimationLoop(()=>{
   for(const o of scraps){
     if(!o.visible){if(t>o.userData.back)restock(o);continue;}
     o.rotation.y=t;
-    if(Math.hypot(o.position.x-GRIND.x,o.position.z-GRIND.z)<.7&&Math.abs(o.position.y-GRIND.y)<.6){
-      money+=o.userData.value;o.visible=false;o.userData.back=t+30;
+    if(Math.hypot(o.position.x-GRIND.x,o.position.z-GRIND.z)<.7&&Math.abs(o.position.y-GRIND.y)<.6&&hands.some(k=>k.held===o)){
+      send({sold:scraps.indexOf(o)});money+=o.userData.value;o.visible=false;o.userData.back=t+30;
       hands.forEach(h=>{if(h.held===o)h.held=null;});say('Sold! $'+money);
     }
   }
+  network(t,head,look.y);
   friend.head.rotation.z=Math.sin(t*2)*.15;
   seeds.forEach((s,i)=>{
     s.rotation.y=t;s.position.y+=Math.sin(t*2+i)*.002;
@@ -263,6 +270,62 @@ renderer.setAnimationLoop(()=>{
   renderer.render(scene,camera);
 });
 
+/* Multiplayer: the first person in a room hosts and relays everyone else */
+const links=[],others={};let hosting=false,last=0;
+const note=s=>document.getElementById('msg').textContent=s;
+function send(data,skip){data.id=data.id||peer&&peer.id;links.forEach(c=>{if(c!==skip&&c.open)c.send(data);});}
+function drop(id){if(others[id]){scene.remove(others[id].group);delete others[id];}}
+function other(id){
+  if(others[id])return others[id];
+  const group=new T.Group(),o={group,arms:[]};scene.add(group);
+  if(template){
+    o.avatar=T.SkeletonUtils.clone(template.model);group.add(o.avatar);
+    const list=[];o.avatar.traverse(b=>list.push(b));
+    o.arms=template.hands.map(i=>{const hand=list[i],j=[hand.parent,hand.parent.parent];return{avatar:o.avatar,hand,joints:j,rest:j.map(b=>b.quaternion.clone())};});
+  }else ball(group,SKIN,0,0,0,.25);
+  return others[id]=o;
+}
+function receive(d,from){
+  if(hosting)send(d,from);
+  if(d.state){money=d.state.money;d.state.gone.forEach(i=>{scraps[i].visible=false;scraps[i].userData.back=clock.elapsedTime+30;});say('Sell scrap: $'+money);}
+  if(d.sold!==undefined){const o=scraps[d.sold];if(o.visible){o.visible=false;o.userData.back=clock.elapsedTime+30;money+=o.userData.value;say('Sold! $'+money);}}
+  if(d.left)drop(d.left);
+  if(d.head){
+    const o=other(d.id),target=o.avatar||o.group;
+    target.position.set(d.head[0],d.head[1]-(o.avatar?.92:0),d.head[2]);target.rotation.y=d.yaw+Math.PI;
+    o.arms.forEach((a,i)=>reach(a,new T.Vector3(...d.hands[i])));
+    d.held.forEach(([i,pos])=>scraps[i].position.set(...pos));
+  }
+}
+function wire(c){
+  let id=c.peer;links.push(c);
+  c.on('open',()=>{note('Connected. Press Enter VR.');if(hosting)c.send({state:{money,gone:scraps.map((o,i)=>o.visible?-1:i).filter(i=>i>=0)}});});
+  c.on('data',d=>receive(d,c));
+  c.on('close',()=>{links.splice(links.indexOf(c),1);
+    if(hosting){drop(id);send({left:id});}else{Object.keys(others).forEach(drop);note('The host left. Join again.');peer.destroy();peer=null;}});
+}
+function network(t,head,yaw){
+  if(!renderer.xr.isPresenting||!links.length||t-last<.05)return;last=t;
+  const ordered=[0,1].map(n=>hands.find((h,i)=>(h.side??i)===n)||hands[n]);
+  send({head:head.toArray(),yaw,hands:ordered.map(h=>h.c.getWorldPosition(V()).toArray()),
+    held:hands.filter(h=>h.held).map(h=>[scraps.indexOf(h.held),h.held.position.toArray()])});
+}
+document.getElementById('join').onclick=()=>{
+  const code=document.getElementById('room').value.trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+  if(!code){note('Type a room code first.');return;}
+  if(peer)peer.destroy();
+  links.length=0;Object.keys(others).forEach(drop);
+  const id='lantern-facility-'+code;note('Connecting...');
+  hosting=true;peer=new Peer(id);
+  peer.on('open',()=>note('Room open. Friends type the same code.'));
+  peer.on('connection',wire);
+  peer.on('error',e=>{
+    if(e.type!=='unavailable-id'){note('Connection problem: '+e.type);return;}
+    hosting=false;peer=new Peer();
+    peer.on('open',()=>wire(peer.connect(id)));
+    peer.on('error',x=>note('Connection problem: '+x.type));
+  });
+};
 const go=document.getElementById('go'),msg=document.getElementById('msg');
 go.onclick=async()=>{
   try{
