@@ -8,7 +8,7 @@ button{font:inherit;padding:10px 18px;border:0;border-radius:20px;background:#ff
 </style></head><body>
 <div id="ui"><h2>Lantern Facility</h2>
 <p>Push off the ground, walls and crates with your hands to move. Hold grip to carry scrap, then take it to the red grinder to sell it.</p>
-<p>Map <select id="map" style="font:inherit;padding:6px"><option value="facility">Facility</option><option value="warehouse">Warehouse</option><option value="reactor">Reactor</option></select></p><p><input id="room" maxlength="12" placeholder="room code" style="font:inherit;width:9em;padding:8px"> <button id="join">Play together</button></p><button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
+<p style="display:none">Map <select id="map" style="font:inherit;padding:6px"><option value="base">Abandoned base</option><option value="facility">Facility</option><option value="warehouse">Warehouse</option><option value="reactor">Reactor</option></select></p><p style="display:none"><input id="room" maxlength="12" placeholder="room code" style="font:inherit;width:9em;padding:8px"> <button id="join">Play together</button></p><button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.6.9/umd/index.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js"></script>
@@ -46,16 +46,51 @@ function slab(m,x,y,z,w,ht,d){
 }
 let level=new T.Group();scene.add(level);
 const MAPS={
+  base:{n:4,wall:0x70767c,floor:GRANITE,sky:0x0d0f12,light:0xff9a4a},
   facility:{n:3,wall:0x9aa0a6,floor:GRANITE,sky:0x14171c,light:0xfff0d0},
   warehouse:{n:5,wall:0xb59a7a,floor:WOOD,sky:0x1d1710,light:0xffc47a},
   reactor:{n:5,wall:0x6f8f86,floor:GRANITE,sky:0x07181a,light:0x66ffcc}
 };
 let spots=[];
 /* Rooms are 12 m squares joined by doorways */
+function hazard(x,z,w,d){ // yellow and black doorway trim
+  for(let i=0;i<8;i++){const s=new T.Mesh(new T.BoxGeometry(w/(w>d?8:1),.25,d/(d>w?8:1)),mat(i%2?0x15151a:0xf2c01e,i%2?0:.25));
+    s.position.set(x+(w>d?(i-3.5)*w/8:0),3.6,z+(d>w?(i-3.5)*d/8:0));level.add(s);}
+}
+/* Original layout, about 82 x 64 m: a tall central hall with fourteen rooms around it */
+function buildBase(map){
+  const xs=[-41,-27,-13,13,27,41],zs=[-32,-11,11,32],H=10;
+  slab(map.floor,0,-.5,0,82,1,64);slab(CONCRETE,0,H+.25,0,82,.5,64);
+  for(const s of[-1,1]){slab(CONCRETE,s*41,H/2,0,.6,H,64);slab(CONCRETE,0,H/2,s*32,82,H,.6);}
+  // inner walls, each with a 4 m doorway in the middle
+  for(const x of xs.slice(1,-1))for(let i=0;i<3;i++){
+    const m=(zs[i]+zs[i+1])/2,len=(zs[i+1]-zs[i]-4)/2;
+    for(const s of[-1,1])slab(CONCRETE,x,H/2,m+s*(2+len/2),.6,H,len);
+    hazard(x,m,.15,4);
+  }
+  for(const z of zs.slice(1,-1))for(let i=0;i<5;i++){
+    const m=(xs[i]+xs[i+1])/2,len=(xs[i+1]-xs[i]-4)/2;
+    for(const s of[-1,1])slab(CONCRETE,m+s*(2+len/2),H/2,z,len,H,.6);
+    hazard(m,z,4,.15);
+  }
+  for(const x of[-34,-20,20,34])for(const z of[-21,0,21]){
+    slab(WOOD,x+4,2,z+4,4,.25,4);slab(WOOD,x+4,.6,z+1,1.4,1.2,1.4); // loft and step
+  }
+  for(const s of[-1,1]){
+    slab(WOOD,s*11,3,0,3,.25,18);slab(WOOD,s*8,1.2,7,1.4,2.4,1.4);      // hall walkways
+    slab(WOOD,0,2,s*27,8,.25,3);slab(CONCRETE,s*5,.6,s*27,1.4,1.2,1.4);  // end rooms
+    for(const t of[-1,1]){
+      const c=new T.Mesh(new T.CylinderGeometry(.6,.6,H,24),CONCRETE);c.position.set(s*6,H/2,t*7);level.add(c);trunks.push({x:s*6,z:t*7,r:.6,h:H});
+    }
+  }
+  for(const [x,z] of[[0,0],[27,0],[-27,0],[0,21],[0,-21]]){const l=new T.PointLight(map.light,.8,34);l.position.set(x,8,z);level.add(l);ball(level,map.light,x,H-.2,z,.4,.15,.4,1);}
+  spots=[[11,3.4,0],[-11,3.4,0],[38,2.4,25],[-30,2.4,-17],[24,2.4,4],[-16,2.4,25],[0,2.4,27],[0,2.4,-27],[34,.2,-25],[-34,.2,18]];
+}
 function build(name){
   const map=MAPS[name],n=map.n,half=n*6;
   scene.remove(level);level=new T.Group();scene.add(level);boxes.length=0;trunks.length=0;
   CONCRETE.color.set(map.wall);scene.background.set(map.sky);scene.fog.color.set(map.sky);
+  if(name==='base')return buildBase(map);
   slab(map.floor,0,-.5,0,half*2,1,half*2);slab(CONCRETE,0,6.25,0,half*2,.5,half*2);
   for(const s of[-1,1]){slab(CONCRETE,s*half,3,0,.6,6,half*2);slab(CONCRETE,0,3,s*half,half*2,6,.6);}
   const centres=[...Array(n)].map((_,i)=>-half+6+i*12);
@@ -238,7 +273,7 @@ function move(dt){
     const p=head.clone();p.y-=drop;const q=push(p,r);
     if(q){const fix=q.sub(p);rig.position.add(fix);head.add(fix);if(fix.y>0&&vel.y<0)vel.y=0;vel.x*=.95;vel.z*=.95;}
   }
-  if(Math.hypot(rig.position.x,rig.position.z)>42){rig.position.x*=.98;rig.position.z*=.98;}
+  if(Math.hypot(rig.position.x,rig.position.z)>55){rig.position.x*=.98;rig.position.z*=.98;}
 }
 
 const clock=new T.Clock();
@@ -320,11 +355,12 @@ function receive(d,from){
   }
 }
 function wire(c){
+  if(hosting&&links.length>=9){c.on('open',()=>c.close());return;}
   let id=c.peer;links.push(c);
   c.on('open',()=>{note('Connected. Press Enter VR.');if(hosting)c.send({state:{money,gone:scraps.map((o,i)=>o.visible?-1:i).filter(i=>i>=0)}});});
   c.on('data',d=>receive(d,c));
   c.on('close',()=>{links.splice(links.indexOf(c),1);
-    if(hosting){drop(id);send({left:id});}else{Object.keys(others).forEach(drop);note('The host left. Join again.');peer.destroy();peer=null;}});
+    if(hosting){drop(id);send({left:id});}else{Object.keys(others).forEach(drop);note('Reconnecting...');peer.destroy();peer=null;setTimeout(()=>{if(!peer)join();},1000+Math.random()*3000);}});
 }
 function network(t,head,yaw){
   if(!renderer.xr.isPresenting||!links.length||t-last<.05)return;last=t;
@@ -332,28 +368,28 @@ function network(t,head,yaw){
   send({head:head.toArray(),yaw,hands:ordered.map(h=>h.c.getWorldPosition(V()).toArray()),
     held:hands.filter(h=>h.held).map(h=>[scraps.indexOf(h.held),h.held.position.toArray()])});
 }
-document.getElementById('join').onclick=()=>{
-  const code=document.getElementById('room').value.trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+function join(){
+  const code='public-server';
   if(!code){note('Type a room code first.');return;}
   if(peer)peer.destroy();
   links.length=0;Object.keys(others).forEach(drop);
   const id='lantern-facility-'+picker.value+'-'+code;note('Connecting...');
   hosting=true;peer=new Peer(id);
-  peer.on('open',()=>note('Room open. Friends type the same code.'));
+  peer.on('open',()=>note('You are online.'));
   peer.on('connection',wire);
   peer.on('error',e=>{
     if(e.type!=='unavailable-id'){note('Connection problem: '+e.type);return;}
     hosting=false;peer=new Peer();
     peer.on('open',()=>wire(peer.connect(id)));
-    peer.on('error',x=>note('Connection problem: '+x.type));
+    peer.on('error',x=>{note('Connection problem: '+x.type);peer.destroy();peer=null;links.length=0;});
   });
-};
+}
 load();
 const go=document.getElementById('go'),msg=document.getElementById('msg');
 go.onclick=async()=>{
   try{
     const s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']});
-    await renderer.xr.setSession(s);reset();
+    await renderer.xr.setSession(s);reset();if(!peer)join();
   }catch(e){msg.textContent='VR could not start. Open this page over https in your headset browser.';}
 };
 let drag=false;
