@@ -319,14 +319,15 @@ function subdivide(g){
   g.groups.forEach(x=>r.addGroup(x.start*4,x.count*4,x.materialIndex));
   return r;
 }
+const smoothCache={};
 function makePlayer(own){
   const model=new THREE.FBXLoader(manager).parse(bytes.slice(0),''), g=new THREE.Group(); g.add(model); scene.add(g);
   const bone={}; let headMesh;
   model.traverse(o=>{
-    if(o.isBone) bone[o.name]=o;
+    if(o.isBone&&!bone[o.name]) bone[o.name]=o; // keep the top bone: it drives every body part
     if(!o.isMesh) return;
     o.frustumCulled=false;
-    if(o.geometry.attributes.position.count<6000) o.geometry=subdivide(subdivide(o.geometry));
+    if(o.geometry.attributes.position.count<6000) o.geometry=smoothCache[o.name]||(smoothCache[o.name]=subdivide(subdivide(o.geometry)));
     const conv=m=>{const face=/face/i.test(m.name); const n=new THREE.MeshStandardMaterial({map:face?faceImg:furTex,color:face?0xffffff:m.color,skinning:!!o.isSkinnedMesh,roughness:.9}); n.name=m.name; return n;};
     o.material=Array.isArray(o.material)?o.material.map(conv):conv(o.material);
     if([].concat(o.material).some(m=>/face/i.test(m.name))) headMesh=o;
@@ -527,8 +528,9 @@ function splatter(head){
   for(const [y,s] of [[2.2,.3],[1.75,.55],[1.4,.4]]) stain(monster.position.clone().add(V(0,y,0)).addScaledVector(front,.42),front,s,body);
 }
 function crunch(){blip(90,.9); blip(47,1); if(!audio)return;
-  const n=audio.createBuffer(1,audio.sampleRate*.5,audio.sampleRate), d=n.getChannelData(0);
-  for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*(1-i/d.length)**2*(Math.random()<.3?1:.15);
+  if(!crunch.buffer){crunch.buffer=audio.createBuffer(1,audio.sampleRate*.5,audio.sampleRate); const d=crunch.buffer.getChannelData(0);
+    for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*(1-i/d.length)**2*(Math.random()<.3?1:.15);}
+  const n=crunch.buffer;
   const src=audio.createBufferSource(); src.buffer=n; src.connect(audio.destination); src.start();}
 const look=V(), inner=scene.onBeforeRender;
 scene.onBeforeRender=(...args)=>{
@@ -701,7 +703,6 @@ scene.onBeforeRender=(...args)=>{
   const now=performance.now(), dt=Math.min((now-clockN)/1000,.033); clockN=now;
   net.corpses=net.corpses.filter(c=>{if(now<c.until) return true; c.items.forEach(o=>o.parent&&o.parent.remove(o)); return false;});
   if(!net.on) return;
-  twin.g.visible=false;
   const head=headPos(), ang=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y+yaw, arr=v=>v.toArray();
   if(caughtAt&&!wasDead){const msg={t:'die',id:net.id,p:arr(head),a:ang}; net.send(msg);}
   wasDead=!!caughtAt;
@@ -715,4 +716,11 @@ scene.onBeforeRender=(...args)=>{
     pose(o.bot,o.head,o.a,o.hands,dt);
   }
 };
+
+// ---- avoid freezes: prepare shaders early, and never let one error stop the picture ----
+const warm=new THREE.Mesh(new THREE.PlaneGeometry(.01,.01),splatMat); warm.position.y=-5; scene.add(warm);
+const unsafe=scene.onBeforeRender; let shown='';
+scene.onBeforeRender=(...args)=>{try{unsafe(...args);}catch(e){if(shown!==e.message){shown=e.message; console.error(e); say('Error: '+e.message.slice(0,28),10);}}};
+renderer.compile(scene,camera);
+btn.addEventListener('click',()=>setTimeout(()=>{renderer.compile(scene,camera);},1500));
 </script></body></html>
