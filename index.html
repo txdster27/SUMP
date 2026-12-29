@@ -231,15 +231,20 @@ function snapTurn(){
   turned=Math.abs(x)>.7;
 }
 
+let hostSeen=0, stuckFor=0; const stuckAt=V();
 function moveMonster(dt){
   if(time<10||scareT>0) return;
-  if(net.client){const m=headPos(); if(!caughtAt&&m.y<3&&Math.hypot(m.x-monster.position.x,m.z-monster.position.z)<.9&&sees(monster.position.clone().setY(2.3),m)){caughtAt=time; scene.background.set(0x550000);} return;}
+  if(net.client&&performance.now()-hostSeen<2000){const m=headPos(); if(!caughtAt&&m.y<3&&Math.hypot(m.x-monster.position.x,m.z-monster.position.z)<.9&&sees(monster.position.clone().setY(2.3),m)){caughtAt=time; scene.background.set(0x550000);} return;}
   const mine=headPos(), head=net.prey(mine), eyes=monster.position.clone().setY(2.3), dist=eyes.distanceTo(head);
   const facing=V(Math.sin(monster.rotation.y),0,Math.cos(monster.rotation.y));
   const clear=dist<13&&sees(eyes,head);
   if(clear&&(dist<3||facing.dot(head.clone().sub(eyes).normalize())>.4)) chase=4;
   if(chase>0){chase=Math.max(0,chase-dt); target.copy(head);}
   else if(monster.position.distanceTo(target.clone().setY(0))<.8){const k=Math.random()*W*D|0; if(open[k]) target.set(wx(k%W),0,wz(k/W|0));}
+  // if it has barely moved for 1.5 s, put it back on open floor and pick a new goal
+  if(monster.position.distanceTo(stuckAt)>.6){stuckAt.copy(monster.position); stuckFor=0;}
+  else if((stuckFor+=dt)>1.5){const k=cell(monster.position); monster.position.set(wx(k%W),0,wz(k/W|0));
+    const free=open.map((o,i)=>o?i:-1).filter(i=>i>=0), t=free[Math.random()*free.length|0]; target.set(wx(t%W),0,wz(t/W|0)); chase=0; repath=0; stuckFor=0;}
   repath-=dt;
   if(repath<0||monster.position.distanceTo(step)<.3){step=path(monster.position,target).clone().setY(0); repath=.25;}
   const d=step.clone().sub(monster.position);
@@ -349,24 +354,40 @@ const slothParts=SLOTH.map(([name,m,p,n,u,i])=>{const g=new THREE.BufferGeometry
 const REST=[V(...[-0.5473, -0.649, -0.3438]),V(...[0.5473, -0.649, -0.3438])], SHOULDER=[V(-0.176,-0.286,0.135),V(0.176,-0.286,0.135)];
 // turn each arm so it points along +Y, which lets it stretch to the hand without getting thicker
 for(const s of slothParts) if(s.name.startsWith('arm')) s.g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(REST[+s.name[3]].clone().normalize(),UP)));
+for(const n of ['hand0','hand1']){const list=slothParts.filter(s=>s.name===n), box3=new THREE.Box3();
+  list.forEach(s=>{s.g.computeBoundingBox(); box3.union(s.g.boundingBox);}); const c=box3.getCenter(V()); list.forEach(s=>s.g.translate(-c.x,-c.y,-c.z));}
 function slothPiece(name,parent){const g=new THREE.Group(); parent.add(g); for(const s of slothParts) if(s.name===name) g.add(new THREE.Mesh(s.g,slothMats[s.m])); return g;}
+// straight upper arm and forearm with an elbow joint
+const BONE=.48;
+const bone=(r1,r2)=>new THREE.CylinderGeometry(r2,r1,1,12).translate(0,.5,0);
+const upperGeo=bone(.09,.068), foreGeo=bone(.068,.052), elbowGeo=new THREE.SphereGeometry(.072,12,10);
+function makeArm(parent){return [upperGeo,foreGeo,elbowGeo].map(g=>{const m=new THREE.Mesh(g,slothMats[0]); parent.add(m); return m;});}
+function placeArm([upper,fore,joint],from,to,pole){
+  const d=to.clone().sub(from), len=Math.max(d.length(),.05), dir=d.normalize(), seg=Math.max(BONE,len/2); // stretches only past full reach
+  const side=pole.addScaledVector(dir,-pole.dot(dir)).normalize();
+  const elbow=from.clone().addScaledVector(dir,len/2).addScaledVector(side,Math.sqrt(Math.max(0,seg*seg-len*len/4)));
+  for(const [m,a,b] of [[upper,from,elbow],[fore,elbow,to]]){const v=b.clone().sub(a); m.position.copy(a); m.scale.y=v.length(); m.quaternion.setFromUnitVectors(UP,v.normalize());}
+  joint.position.copy(elbow);
+}
 function makePlayer(own){
   const root=new THREE.Group(), g=new THREE.Group(); scene.add(root); root.add(g);
   slothPiece('torso',g).position.z=.08; if(!own) slothPiece('head',g).position.z=.08; // your own head would block your view
-  const arms=[0,1].map(i=>slothPiece('arm'+i,root)), gloves=[0,1].map(i=>slothPiece('hand'+i,root));
+  const arms=[0,1].map(()=>makeArm(root)), gloves=[0,1].map(i=>slothPiece('hand'+i,root));
   return {g:root,torso:g,eyes:[],arms,gloves};
 }
-function pose(p,head,ang,targets){
+function pose(p,head,ang,targets,quats){
   p.torso.position.copy(head); p.torso.rotation.y=ang;
-  p.arms.forEach((a,i)=>{const from=SHOULDER[i].clone().applyAxisAngle(UP,ang).add(head), d=targets[i].clone().sub(from);
-    a.position.copy(from); a.scale.y=Math.max(.15,d.length()/REST[i].length()); a.quaternion.setFromUnitVectors(UP,d.normalize());
-    p.gloves[i].position.copy(targets[i]); p.gloves[i].rotation.y=ang;});
+  p.arms.forEach((a,i)=>{const from=SHOULDER[i].clone().applyAxisAngle(UP,ang).add(head);
+    placeArm(a,from,targets[i],V(i?1:-1,-.7,.6).applyAxisAngle(UP,ang)); // elbows point out, down and back
+    p.gloves[i].position.copy(targets[i]); if(quats) p.gloves[i].quaternion.copy(quats[i]); else p.gloves[i].rotation.set(0,ang,0);});
 }
 hands.forEach(h=>h.m.visible=false);
+const leftRight=()=>hands[0].c.userData.src&&hands[0].c.userData.src.handedness==='right'?[hands[1],hands[0]]:hands;
+const tip=new THREE.Quaternion().setFromAxisAngle(V(1,0,0),Math.PI/2);
 const me=makePlayer(true), twin=makePlayer(false), stand=V(1.8,1,22.5);
 scene.onBeforeRender=()=>{
-  const head=headPos(), ang=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y+yaw, at=hands.map(h=>h.m.position);
-  pose(me,head,ang,at);
+  const head=headPos(), ang=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y+yaw, at=leftRight().map(h=>h.m.position);
+  pose(me,head,ang,at,leftRight().map(h=>h.c.quaternion.clone().premultiply(rig.quaternion).multiply(tip)));
   // the copy by the start mirrors you, so you can see yourself
   pose(twin,stand,Math.PI-ang,[1,0].map(i=>{const o=at[i].clone().sub(head); o.z*=-1; return o.add(stand);}));
 };
@@ -651,7 +672,7 @@ function receive(m,from){
   o.goal=[vec(m.h),vec(m.l),vec(m.r)]; if(!o.seen) {o.head.copy(o.goal[0]);} o.a=m.a; o.dead=m.dead; o.seen=performance.now();
   if(net.client&&m.n>round) newRound(m.n);
   if(m.n===round){m.f.forEach((v,i)=>{if(!v) fuses[i].visible=false;}); if(fuses.every(f=>!f.visible)) door.material.color.set(0x22ff44);}
-  if(m.m&&net.client&&!caughtAt){monster.position.set(m.m[0],0,m.m[1]); monster.rotation.y=m.m[2]; chase=m.m[3];}
+  if(m.m&&net.client&&!caughtAt){hostSeen=performance.now();monster.position.set(m.m[0],0,m.m[1]); monster.rotation.y=m.m[2]; chase=m.m[3];}
 }
 // the body torn in two, with blood on the floor and walls
 function half(cutBelow,at,ang,lie){
@@ -685,14 +706,14 @@ scene.onBeforeRender=(...args)=>{
   const head=headPos(), ang=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y+yaw, arr=v=>v.toArray();
   if(caughtAt&&!wasDead){const msg={t:'die',id:net.id,p:arr(head),a:ang}; net.send(msg);}
   wasDead=!!caughtAt;
-  if(now-sent>50){sent=now; net.send({t:'s',id:net.id,h:arr(head),a:ang,l:arr(hands[0].m.position),r:arr(hands[1].m.position),dead:!!caughtAt,
-    f:fuses.map(f=>f.visible),n:round,m:net.client?null:[monster.position.x,monster.position.z,monster.rotation.y,chase]});}
+  if(now-sent>50){sent=now; net.send({t:'s',id:net.id,h:arr(head),a:ang,l:arr(leftRight()[0].m.position),r:arr(leftRight()[1].m.position),dead:!!caughtAt,
+    f:fuses.map(f=>f.visible),n:round,m:net.client||!renderer.xr.isPresenting?null:[monster.position.x,monster.position.z,monster.rotation.y,chase]});}
   if(!net.client&&fuses.every(f=>!f.visible)){ // fresh fuses 30 s after the door opens
     if(!roundOver) roundOver=now+30000; else if(now>roundOver) newRound(round+1);}
   for(const [id,o] of Object.entries(net.others)){
     if(now-o.seen>5000){scene.remove(o.bot.g); o.bot.eyes.length=0; delete net.others[id]; continue;}
     o.head.lerp(o.goal[0],.3); o.hands.forEach((h,i)=>h.lerp(o.goal[i+1],.3)); o.bot.g.visible=!o.dead;
-    pose(o.bot,o.head,o.a,o.hands,dt);
+    pose(o.bot,o.head,o.a,o.hands);
   }
 };
 
