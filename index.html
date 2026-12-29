@@ -8,7 +8,7 @@ button{font:inherit;padding:10px 18px;border:0;border-radius:20px;background:#ff
 </style></head><body>
 <div id="ui"><h2>Lantern Facility</h2>
 <p>Push off the ground, walls and crates with your hands to move. Hold grip to carry scrap, then take it to the red grinder to sell it.</p>
-<p><input id="room" maxlength="12" placeholder="room code" style="font:inherit;width:9em;padding:8px"> <button id="join">Play together</button></p><button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
+<p>Map <select id="map" style="font:inherit;padding:6px"><option value="facility">Facility</option><option value="warehouse">Warehouse</option><option value="reactor">Reactor</option></select></p><p><input id="room" maxlength="12" placeholder="room code" style="font:inherit;width:9em;padding:8px"> <button id="join">Play together</button></p><button id="go">Enter VR</button><p id="msg">Desktop preview: drag to look around.</p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.6.9/umd/index.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js"></script>
@@ -41,26 +41,41 @@ const CONCRETE=surface("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDA
 function slab(m,x,y,z,w,ht,d){
   const g=new T.BoxGeometry(w,ht,d),uv=g.attributes.uv;
   [[d,ht],[d,ht],[w,d],[w,d],[w,ht],[w,ht]].forEach((s,f)=>{for(let i=f*4;i<f*4+4;i++)uv.setXY(i,uv.getX(i)*s[0]/2,uv.getY(i)*s[1]/2);});
-  const o=new T.Mesh(g,m);o.position.set(x,y,z);scene.add(o);
+  const o=new T.Mesh(g,m);o.position.set(x,y,z);level.add(o);
   boxes.push(new T.Box3(new T.Vector3(x-w/2,y-ht/2,z-d/2),new T.Vector3(x+w/2,y+ht/2,z+d/2)));
 }
-slab(GRANITE,0,-.5,0,40,1,40);            // floor
-slab(CONCRETE,0,6.25,0,40,.5,40);         // ceiling
-for(const s of[-1,1]){slab(CONCRETE,s*20,3,0,.6,6,40);slab(CONCRETE,0,3,s*20,40,6,.6);}
-for(const s of[-1,1]){                    // inner walls with wide doorways
-  for(const x of[-15,0,15])slab(CONCRETE,x,1.75,s*7,x?10:12,3.5,.5);
-  slab(CONCRETE,s*8,1.75,0,.5,3.5,7);
-  slab(WOOD,s*15,2,0,7,.25,7);            // lofts
-  slab(WOOD,s*11,.5,2,1,1,1);slab(WOOD,s*11,.6,-2,1.2,1.2,1.2); // crates
-  slab(WOOD,s*6,2.5,s*13,8,.25,2);        // catwalks
-}
-for(const x of[-13,-4,4,13])for(const z of[-13,13]){
-  const c=new T.Mesh(new T.CylinderGeometry(.45,.45,6,24),CONCRETE);c.position.set(x,3,z);scene.add(c);
-  trunks.push({x,z,r:.45,h:6});
-}
-for(const [x,z] of[[0,0],[-12,-12],[12,12],[-12,12],[12,-12]]){
-  const l=new T.PointLight(0xfff0d0,.6,18);l.position.set(x,5.2,z);scene.add(l);
-  ball(scene,0xfff0d0,x,5.8,z,.35,.15,.35,1);
+let level=new T.Group();scene.add(level);
+const MAPS={
+  facility:{n:3,wall:0x9aa0a6,floor:GRANITE,sky:0x14171c,light:0xfff0d0},
+  warehouse:{n:5,wall:0xb59a7a,floor:WOOD,sky:0x1d1710,light:0xffc47a},
+  reactor:{n:5,wall:0x6f8f86,floor:GRANITE,sky:0x07181a,light:0x66ffcc}
+};
+let spots=[];
+/* Rooms are 12 m squares joined by doorways */
+function build(name){
+  const map=MAPS[name],n=map.n,half=n*6;
+  scene.remove(level);level=new T.Group();scene.add(level);boxes.length=0;trunks.length=0;
+  CONCRETE.color.set(map.wall);scene.background.set(map.sky);scene.fog.color.set(map.sky);
+  slab(map.floor,0,-.5,0,half*2,1,half*2);slab(CONCRETE,0,6.25,0,half*2,.5,half*2);
+  for(const s of[-1,1]){slab(CONCRETE,s*half,3,0,.6,6,half*2);slab(CONCRETE,0,3,s*half,half*2,6,.6);}
+  const centres=[...Array(n)].map((_,i)=>-half+6+i*12);
+  for(let k=1;k<n;k++){const w=-half+k*12;
+    for(const c of centres)for(const s of[-1,1]){
+      slab(CONCRETE,c+s*3.875,3,w,4.25,6,.5);slab(CONCRETE,w,3,c+s*3.875,.5,6,4.25);
+    }
+  }
+  const high=[],low=[];let i=0;
+  for(const x of centres)for(const z of centres){
+    if(!x&&!z)continue; // start room stays clear
+    slab(WOOD,x+3.5,2,z+3.5,4,.25,4);slab(WOOD,x+3.5,.6,z+.5,1.2,1.2,1.2);
+    high.push([x+3.5,2.4,z+3.5]);low.push([x-3,.2,z-3]);
+    if(name!=='warehouse'){
+      const c=new T.Mesh(new T.CylinderGeometry(.45,.45,6,24),CONCRETE);c.position.set(x-2.5,3,z+2.5);level.add(c);trunks.push({x:x-2.5,z:z+2.5,r:.45,h:6});
+    }else slab(WOOD,x-3.5,.5,z+3,2,1,2);
+    if(i++%(n===3?2:6)===0){const l=new T.PointLight(map.light,.7,20);l.position.set(x,5,z);level.add(l);ball(level,map.light,x,5.8,z,.35,.15,.35,1);}
+  }
+  const l=new T.PointLight(map.light,.7,20);l.position.set(0,5,0);level.add(l);
+  spots=[...Array(10)].map((_,j)=>(j%2?low:high)[(j*3)%high.length]);
 }
 
 /* Original character: the Mossling, a round, big-eared forest creature */
@@ -163,7 +178,14 @@ hands.forEach(h=>{
   });
   h.c.addEventListener('squeezeend',()=>h.held=null);
 });
-function reset(){rig.position.set(0,0,0);vel.set(0,0,0);gloom.position.set(0,1,-17);got=0;wait=10;over=0;seeds.forEach(s=>s.visible=true);hands.forEach(h=>h.anchor=null);if(!peer){money=0;scraps.forEach(restock);}say('Sell scrap: $'+money);}
+const picker=document.getElementById('map');
+function load(){
+  build(picker.value);trunks.push({x:4,z:-4,r:.7,h:1});
+  scraps.forEach((o,i)=>{o.userData.home=spots[i];restock(o);});
+  money=0;rig.position.set(0,0,0);vel.set(0,0,0);hands.forEach(h=>h.anchor=null);say('Sell scrap: $0');
+}
+picker.onchange=()=>{if(peer){peer.destroy();peer=null;links.length=0;Object.keys(others).forEach(drop);document.getElementById('msg').textContent='Map changed. Join the room again.';}load();};
+function reset(){rig.position.set(0,0,0);vel.set(0,0,0);gloom.position.set(0,1,-17);got=0;wait=10;over=0;seeds.forEach(s=>s.visible=true);hands.forEach(h=>h.anchor=null);if(!peer){money=0;scraps.forEach(o=>o.userData.home&&restock(o));}say('Sell scrap: $'+money);}
 reset();
 
 /* Returns a corrected position if a sphere of radius r at p is inside something */
@@ -196,9 +218,9 @@ function move(dt){
   rig.updateMatrixWorld(true);
   for(const h of hands){
     const p=h.c.getWorldPosition(V());
-    if(h.anchor&&p.distanceTo(h.anchor)>.6)h.anchor=null;
+    if(h.anchor&&(p.distanceTo(h.anchor)>.6||p.clone().sub(h.anchor).dot(h.normal)>.015))h.anchor=null;
     if(h.anchor){sum.add(h.anchor).sub(p);n++;}
-    else{const q=push(p,.08);if(q){h.anchor=q;sum.add(q).sub(p);n++;}}
+    else{const q=push(p,.08);if(q){h.anchor=q;h.normal=q.clone().sub(p).normalize();sum.add(q).sub(p);n++;}}
   }
   if(n){
     const step=sum.divideScalar(n);rig.position.add(step);
@@ -216,7 +238,7 @@ function move(dt){
     const p=head.clone();p.y-=drop;const q=push(p,r);
     if(q){const fix=q.sub(p);rig.position.add(fix);head.add(fix);if(fix.y>0&&vel.y<0)vel.y=0;vel.x*=.95;vel.z*=.95;}
   }
-  if(Math.hypot(rig.position.x,rig.position.z)>29){rig.position.x*=.98;rig.position.z*=.98;}
+  if(Math.hypot(rig.position.x,rig.position.z)>42){rig.position.x*=.98;rig.position.z*=.98;}
 }
 
 const clock=new T.Clock();
@@ -315,7 +337,7 @@ document.getElementById('join').onclick=()=>{
   if(!code){note('Type a room code first.');return;}
   if(peer)peer.destroy();
   links.length=0;Object.keys(others).forEach(drop);
-  const id='lantern-facility-'+code;note('Connecting...');
+  const id='lantern-facility-'+picker.value+'-'+code;note('Connecting...');
   hosting=true;peer=new Peer(id);
   peer.on('open',()=>note('Room open. Friends type the same code.'));
   peer.on('connection',wire);
@@ -326,6 +348,7 @@ document.getElementById('join').onclick=()=>{
     peer.on('error',x=>note('Connection problem: '+x.type));
   });
 };
+load();
 const go=document.getElementById('go'),msg=document.getElementById('msg');
 go.onclick=async()=>{
   try{
